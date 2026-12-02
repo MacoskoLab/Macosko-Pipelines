@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Group uBAM shards found under a folder into libraries, using the shard file names.
 
-Input is the output of `gcloud storage ls -l "<folder>/**"`. Every `.bam` must be named
-`<BCL>.<RNA_INDEX>.unmapped.<N>.bam`; the BCL and RNA index are taken from the name. Anything else
-(a `.bam` that does not match, the same shard twice, no shards at all) stops the run.
+Input is the output of `gcloud storage ls -l "<folder>/**"`. A `.bam` whose name contains `.unmapped.` is a
+uBAM shard and must be named `<BCL>.<RNA_INDEX>.unmapped.<N>.bam`; the BCL and RNA index are taken from the
+name. Other `.bam` files (e.g. aligned BAMs in an `alignment/` folder) are not uBAMs and are ignored. The run
+stops if a shard name does not match, the same shard appears twice, a library's shard numbers are not
+contiguous from 0 (a missing shard would silently drop cells), or there are no shards at all.
 
 Writes to --out-dir:
     libraries.tsv   bcl, index, sample_number, n_shards, bytes   (one row per library)
@@ -39,10 +41,12 @@ def parse_listing(path):
 
 
 def group(entries):
-    """Group (uri, bytes) entries into {(bcl, index): [(shard_number, uri, bytes)]}."""
+    """Group (uri, bytes) entries into {(bcl, index): [(shard_number, uri, bytes)]}; non-uBAM .bam files are skipped."""
     libs = defaultdict(list)
     seen = {}
     for uri, size in entries:
+        if ".unmapped." not in uri.rsplit("/", 1)[-1]:
+            continue
         m = NAME.match(uri.rsplit("/", 1)[-1])
         if not m:
             raise SystemExit(f"ERROR: {uri} does not match <BCL>.<RNA_INDEX>.unmapped.<N>.bam")
@@ -53,6 +57,12 @@ def group(entries):
         libs[(bcl, index)].append((num, uri, size))
     if not libs:
         raise SystemExit("ERROR: no *.unmapped.<N>.bam shards found")
+    for (bcl, index), shards in libs.items():
+        nums = {n for n, _, _ in shards}
+        missing = sorted(set(range(max(nums) + 1)) - nums)
+        if missing:
+            raise SystemExit(f"ERROR: {bcl} {index}: shards numbered 0..{max(nums)} but {len(missing)} missing: "
+                             f"{missing[:20]}{' ...' if len(missing) > 20 else ''}")
     return libs
 
 

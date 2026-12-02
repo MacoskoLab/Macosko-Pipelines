@@ -12,7 +12,7 @@ This directory contains: a WDL, a `scripts/` directory the WDL uses, the 10x bar
 
 The folder is searched recursively. It can be a whole flow cell (`ubams/23KLTJLT4`), one library (`ubams/23KLTJLT4/v161_10X-GEMX-3P_SN_20u_rxn2`), or `ubams/` itself.
 
-Every `.bam` under it must be named `<BCL>.<RNA_INDEX>.unmapped.<N>.bam` (no dots inside the BCL or RNA index), e.g. `23KLTJLT4.v161_10X-GEMX-3P_SN_20u_rxn2.unmapped.1.bam` gives BCL `23KLTJLT4` and RNA index `v161_10X-GEMX-3P_SN_20u_rxn2`. Non-`.bam` files (`*.bam_list`, `*.split_bam_report`, metrics, ...) are ignored.
+Every uBAM shard (a `.bam` whose name contains `.unmapped.`) must be named `<BCL>.<RNA_INDEX>.unmapped.<N>.bam` (no dots inside the BCL or RNA index), e.g. `23KLTJLT4.v161_10X-GEMX-3P_SN_20u_rxn2.unmapped.1.bam` gives BCL `23KLTJLT4` and RNA index `v161_10X-GEMX-3P_SN_20u_rxn2`. Everything else is ignored: non-`.bam` files (`*.bam_list`, `*.split_bam_report`, metrics, logs, ...) and `.bam` files that are not uBAM shards, such as the aligned `<index>.<N>.bam` files under `GRCh38.../alignment/`. A library's shard numbers must run contiguously from 0 (e.g. `0..66`); a gap means a missing shard and stops the run.
 
 The shards are expected to be as produced by the McCarroll-lab pipeline (SplitBamByCell):
 
@@ -35,7 +35,7 @@ The shards are expected to be as produced by the McCarroll-lab pipeline (SplitBa
 | `docker` | Docker image to use. Defaults to the standard ubam2fastq image. |
 | `bucket` | GCS bucket for outputs. Defaults to the standard Terra bucket. |
 
-Fast failure occurs if `ubam_folder` is not a `gs://` path or contains no shards, if any `.bam` under it does not match the naming pattern, if the same shard appears twice, or if FASTQs for a library already exist (`fastqs/<BCL>/<RNA_INDEX>_S*_L*_R1_001.fastq.gz`). To finish a partly converted flow cell, point `ubam_folder` at the missing libraries.
+Fast failure occurs if `ubam_folder` is not a `gs://` path or contains no shards, if a uBAM shard name does not match the naming pattern, if the same shard appears twice, if a library's shard numbers have a gap, or if FASTQs for a library already exist (`fastqs/<BCL>/<RNA_INDEX>_S*_L*_R1_001.fastq.gz`). To finish a partly converted flow cell, point `ubam_folder` at the missing libraries.
 
 ---
 
