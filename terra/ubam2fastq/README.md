@@ -31,7 +31,7 @@ The shards are expected to be as produced by the McCarroll-lab pipeline (SplitBa
 | `fail_on_xc_outside_whitelist` | Boolean. If `true`, fail when any `XC` is outside the whitelist or missing. Defaults to `false` (report only; Cell Ranger corrects the raw barcodes itself). |
 | `whitelist` | Path inside the image to the barcode whitelist. Defaults to `/scripts/3M-3pgex-may-2023.txt.gz` (GEM-X 3' v4). |
 | `convert_cpu` / `convert_mem_GB` | CPUs (shards processed in parallel) and memory for each library conversion. Defaults 8 / 16. |
-| `disk_multiplier` | Disk = `ceil(total shard GB * disk_multiplier) + 50` GB. Defaults to 4. |
+| `disk_multiplier` | Disk = `ceil(total shard GB * disk_multiplier) + 50` GB. Defaults to 3 (peak use is about 1.3x the shard size plus a few GB per worker). |
 | `docker` | Docker image to use. Defaults to the standard ubam2fastq image. |
 | `bucket` | GCS bucket for outputs. Defaults to the standard Terra bucket. |
 

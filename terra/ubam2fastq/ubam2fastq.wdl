@@ -125,7 +125,7 @@ task convert_library {
     Int     cpu                = 8
     Int     mem_GB             = 16
     # Shard FASTQ parts, the merged FASTQs and a shard's split BAMs are on disk together; BAM bytes ~ FASTQ.gz bytes
-    Float   disk_multiplier    = 4.0
+    Float   disk_multiplier    = 3.0
     String  docker
   }
 
@@ -181,7 +181,7 @@ task convert_library {
     memory:      "~{mem_GB} GB"
     disks:       "local-disk ~{disk_GB} SSD"
     docker:      "~{docker}"
-    preemptible: 2
+    preemptible: 0
   }
 
   output {
@@ -210,7 +210,7 @@ workflow ubam2fastq {
     # --- Resource hints (can be overridden in Terra) ---
     Int   convert_cpu     = 8
     Int   convert_mem_GB  = 16
-    Float disk_multiplier = 4.0
+    Float disk_multiplier = 3.0
 
     # --- Infrastructure ---
     String docker = "us-central1-docker.pkg.dev/velina-208320/terra/ubam2fastq:latest"
