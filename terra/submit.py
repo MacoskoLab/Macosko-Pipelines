@@ -27,6 +27,9 @@ DEFAULT_PROFILE = {
     "methods": {
         "cellranger-count": {"namespace": "macosko-pipelines", "config": "cellranger-count", "extra_inputs": []},
         "reconstruction":   {"namespace": "macosko-pipelines", "config": "reconstruction",   "extra_inputs": ["selection", "branch", "downsample_prop"]},
+        # Used in place of "reconstruction" when --scatter is given (reconstruction-scatter.wdl)
+        "reconstruction_scatter": {"namespace": "macosko-pipelines", "config": "reconstruction-scatter",
+                                   "extra_inputs": ["branch", "pr", "subfolder", "selection", "downsample_prop"]},
         "slide-tags":       {"namespace": "macosko-pipelines", "config": "slide-tags",       "extra_inputs": []},
     },
 }
@@ -45,6 +48,7 @@ def get_args():
     parser.add_argument("--pr", type=int, default=None, help="Pull request number to pull pipeline scripts from; overrides --branch (slide-tags/recon only)")
     parser.add_argument("--subfolder", type=str, default=None, help="Output subfolder name override (slide-tags/recon only)")
     parser.add_argument("--selection", type=str, default=None, help="Submit curated bead selections instead of the full puck (recon only): a selection name, or 'all' for every selection found. Selections are created by tools/puck-select.py")
+    parser.add_argument("--scatter", action='store_true', help="Run the scatter/gather reconstruction WDL (the profile's 'reconstruction_scatter' method) instead of the serial one (recon only)")
     parser.add_argument("--downsample_prop", type=float, default=None, help="Override downsample proportion passed to recon-count.jl (recon only); WDL default is 1.0 (no downsampling)")
     parser.add_argument("--bucket", type=str, default=None, help="Override GCS bucket name (slide-tags only)")
     parser.add_argument("--tag", type=str, default=None, help="Override docker image tag (slide-tags only; default: latest)")
@@ -70,6 +74,12 @@ if args.sbbcl:
     st = profile["methods"].setdefault("slide-tags", {})
     st["extra_inputs"] = list(dict.fromkeys(st.get("extra_inputs", []) + ["sb_bcl"]))
 
+# --scatter swaps in the scatter method for the rest of the script, so everything below that
+# reads profile["methods"]["reconstruction"] (extra_inputs, the submission) follows it
+if args.scatter:
+    assert args.workflow.lower() in ["recon", "reconstruction"], "--scatter is recon-only"
+    profile["methods"]["reconstruction"] = profile["methods"]["reconstruction_scatter"]
+
 # Which optional CLI overrides the active profile's method actually writes into the Terra
 # config; needed both to scale memory for flags that affect it (downsample_prop) and to warn
 # about flags that would otherwise be silently ignored.
@@ -89,6 +99,7 @@ downsample_prop = args.downsample_prop ; print(f"  downsample_prop: {downsample_
 bucket_override = args.bucket if args.bucket is not None else profile["bucket"] ; print(f"  bucket: {bucket_override}")
 tag = args.tag                       ; print(f"     tag: {tag}")
 print(f"   sbbcl: {args.sbbcl}")
+print(f" scatter: {args.scatter}")
 print(f"workspace: {profile['wnamespace']}/{profile['workspace']}")
 
 assert workflow in ["cellranger-count", "slide-tags", "recon", "reconstruction"]
@@ -481,6 +492,16 @@ if workflow == "slide-tags" and profile["use_sbbcl"] and "sb_bcl" in profile["me
     assert "slide_tags.sb_bcl" in resp.json()["inputs"], \
         f"Terra config {method['namespace']}/{method['config']} has no slide_tags.sb_bcl input - update its WDL snapshot to use SBBCL"
 
+# The recon WDLs take the bucket as an input, always sent from the profile (see run_reconstruction);
+# report what the registered config will get so --dryrun shows it
+if workflow in ["recon", "reconstruction"]:
+    method = profile["methods"]["reconstruction"]
+    resp = fapi.get_workspace_config(wnamespace, workspace, method["namespace"], method["config"])
+    assert resp.status_code == 200, f"get_workspace_config({method['config']}) failed ({resp.status_code}): {resp.text[:500]}"
+    has_bucket = "reconstruction.bucket" in resp.json()["inputs"]
+    print(f"recon config: {method['namespace']}/{method['config']} "
+          f"(bucket: {BUCKET if has_bucket else 'not an input of this WDL snapshot, uses its own'})")
+
 
 # Print + exit if testing
 if dryrun:
@@ -561,6 +582,11 @@ def run_reconstruction(method, bcl, index, mem_GB, disk_GB, bc1=None, bc2=None, 
     write_extra_inputs("reconstruction", body, method["extra_inputs"],
                        {"branch": branch, "pr": pr, "subfolder": subfolder,
                         "selection": selection, "downsample_prop": downsample_prop})
+    # Always the profile's bucket - the one this script sized FASTQs and found caches in - whatever
+    # the profile's extra_inputs list, so an older profile cannot blank it and leave the WDL without
+    # one. Skipped only for an older snapshot that predates the input (it hardcodes its own bucket)
+    if "reconstruction.bucket" in body["inputs"]:
+        body["inputs"]["reconstruction.bucket"] = f'"{BUCKET}"'
     body["inputs"]["reconstruction.docker"] = f''
     res = fapi.update_workspace_config(wnamespace, workspace, ns, config, body)
     assert res.status_code == 200, res.json()['message']

@@ -36,17 +36,11 @@ task setup {
             exit 1; }
     fi
     tar czf scripts.tar.gz -C repo/reconstruction .
+    source repo/reconstruction/recon-common.sh
 
-    BUCKET="~{bucket}"
+    SUBFOLDER=$(resolve_subfolder "$BRANCH" "$PR" "~{default="" subfolder}")
 
-    SUBFOLDER="~{default="" subfolder}"
-    if [ -z "$SUBFOLDER" ]; then
-        if   [ -n "$PR" ];            then SUBFOLDER="pr-$PR"
-        elif [ "$BRANCH" != "main" ]; then SUBFOLDER="$BRANCH"
-        fi
-    fi
-
-    work_dir="gs://$BUCKET/recon/~{bcl}/~{index}-~{lanes}" ; work_dir=${work_dir%-12345678}
+    work_dir=$(run_dir "~{bucket}" "~{bcl}" "~{index}" "~{lanes}")
     if [ -n "$SUBFOLDER" ]; then work_dir="$work_dir/$SUBFOLDER"; fi
     echo "$work_dir" > work_dir.txt
     echo "Output directory: $work_dir"
@@ -204,11 +198,9 @@ task compute_whitelists {
     }
     command <<<
     set -euo pipefail
-    # Julia's logged "GB" is live memory after a GC, not the peak, so sample the VM's used
-    # memory and report the real peak, even when the task is OOM-killed
-    ( while sleep 10; do awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo >> mem.log; done ) & MON=$!
-    trap 'kill $MON 2>/dev/null; echo "Peak memory used: $(sort -n mem.log 2>/dev/null | tail -1) MB"' EXIT
     mkdir src && tar xzf ~{scripts} -C src
+    source src/recon-common.sh
+    start_mem_monitor  # reports the task's real peak memory, even when OOM-killed
 
     mkdir in out
     cp ~{metadata} in/metadata.csv
@@ -246,11 +238,9 @@ task prefix_step {
     }
     command <<<
     set -euo pipefail
-    # Julia's logged "GB" is live memory after a GC, not the peak, so sample the VM's used
-    # memory and report the real peak, even when the task is OOM-killed
-    ( while sleep 10; do awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo >> mem.log; done ) & MON=$!
-    trap 'kill $MON 2>/dev/null; echo "Peak memory used: $(sort -n mem.log 2>/dev/null | tail -1) MB"' EXIT
     mkdir src && tar xzf ~{scripts} -C src
+    source src/recon-common.sh
+    start_mem_monitor  # reports the task's real peak memory, even when OOM-killed
 
     mkdir in out
     while read -r f; do ln -s "$f" in/; done < ~{write_lines(inputs)}
@@ -286,11 +276,9 @@ task count_umis {
     }
     command <<<
     set -euo pipefail
-    # Julia's logged "GB" is live memory after a GC, not the peak, so sample the VM's used
-    # memory and report the real peak, even when the task is OOM-killed
-    ( while sleep 10; do awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo >> mem.log; done ) & MON=$!
-    trap 'kill $MON 2>/dev/null; echo "Peak memory used: $(sort -n mem.log 2>/dev/null | tail -1) MB"' EXIT
     mkdir src && tar xzf ~{scripts} -C src
+    source src/recon-common.sh
+    start_mem_monitor  # reports the task's real peak memory, even when OOM-killed
 
     mkdir in out
     while read -r f; do ln -s "$f" in/; done < ~{write_lines(inputs)}
@@ -324,24 +312,18 @@ task select_beads {
     }
     command <<<
     set -euo pipefail
-    ( while sleep 10; do awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo >> mem.log; done ) & MON=$!
-    trap 'kill $MON 2>/dev/null; echo "Peak memory used: $(sort -n mem.log 2>/dev/null | tail -1) MB"' EXIT
     mkdir src && tar xzf ~{scripts} -C src
-    PY="/root/.local/bin/micromamba run python"
+    source src/recon-common.sh
+    start_mem_monitor  # reports the task's real peak memory, even when OOM-killed
 
     mkdir base cache
     gcloud storage cp "~{base_dir}/matrix.csv.gz" "~{base_dir}/sb1.txt.gz" \
                       "~{base_dir}/sb2.txt.gz"    "~{base_dir}/metadata.csv" \
                       "~{sel_dir}/selection.json" base
 
-    # Replay the cut recorded by tools/puck-select.py against the puck it was drawn on, which
-    # recon.py wrote inside its own UMAP..._ne2000 folder of the full run
-    SOURCE_PUCK=$($PY -c "import json; print(json.load(open('base/selection.json'))['source_puck'])")
-    gcloud storage cp "~{base_dir}/$SOURCE_PUCK/Puck.csv" base/Puck.csv
-    $PY src/puck-select.py base/Puck.csv -o base/Puck-selected.csv --non_interactive \
-        --from_json base/selection.json
-    $PY src/subset-matrix.py -i base -o cache -p base/Puck-selected.csv -b 2 -l 1
-    cp base/Puck-selected.csv base/selection.json cache/
+    # Replay the cut against the puck it was drawn on, which recon.py wrote inside its own
+    # UMAP..._ne2000 folder of the full run
+    replay_selection src "~{base_dir}" base cache -l 1
     gcloud storage cp cache/* "~{sel_dir}/"
     >>>
     output {
@@ -367,18 +349,15 @@ task knn {
     }
     command <<<
     set -euo pipefail
-    # Julia's logged "GB" is live memory after a GC, not the peak, so sample the VM's used
-    # memory and report the real peak, even when the task is OOM-killed
-    ( while sleep 10; do awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo >> mem.log; done ) & MON=$!
-    trap 'kill $MON 2>/dev/null; echo "Peak memory used: $(sort -n mem.log 2>/dev/null | tail -1) MB"' EXIT
     mkdir src && tar xzf ~{scripts} -C src
-    PY="/root/.local/bin/micromamba run python"
+    source src/recon-common.sh
+    start_mem_monitor  # reports the task's real peak memory, even when OOM-killed
 
     mkdir cache
     gcloud storage cp "~{work_dir}/matrix.csv.gz" "~{work_dir}/sb1.txt.gz" \
                       "~{work_dir}/sb2.txt.gz"    "~{work_dir}/metadata.csv" cache
 
-    $PY src/knn.py -i cache -o cache -b 2 -k 2
+    run_knn src cache
     gcloud storage cp cache/knn2.npz "~{work_dir}/"
     >>>
     output {
@@ -406,31 +385,20 @@ task recon {
     }
     command <<<
     set -euo pipefail
-    # Julia's logged "GB" is live memory after a GC, not the peak, so sample the VM's used
-    # memory and report the real peak, even when the task is OOM-killed
-    ( while sleep 10; do awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo >> mem.log; done ) & MON=$!
-    trap 'kill $MON 2>/dev/null; echo "Peak memory used: $(sort -n mem.log 2>/dev/null | tail -1) MB"' EXIT
     mkdir src && tar xzf ~{scripts} -C src
-    PY="/root/.local/bin/micromamba run python"
+    source src/recon-common.sh
+    start_mem_monitor  # reports the task's real peak memory, even when OOM-killed
 
     mkdir cache
     gcloud storage cp "~{work_dir}/matrix.csv.gz" "~{work_dir}/sb1.txt.gz" \
                       "~{work_dir}/sb2.txt.gz"    "~{work_dir}/metadata.csv" \
                       "~{work_dir}/knn2.npz" cache
 
-    # estimate_diameter() bins on total bead count, so a large cut silently rescales the puck.
-    # subset-matrix.py records the pre-cut bin; carry it over unless params already sets one
+    # A selection keeps the full puck's diameter estimate unless params sets one
     DIAM=""
-    if [ "~{selected}" = true ] && ! grep -q -- '-D' <<< "~{params}"; then
-        prev=$(grep -m1 '^subset_diameter_prev,' cache/metadata.csv | cut -d',' -f2 || true)
-        new=$( grep -m1 '^subset_diameter_new,'  cache/metadata.csv | cut -d',' -f2 || true)
-        if [ -n "$prev" ] && [ "$prev" != "None" ] && [ "$prev" != "$new" ]; then
-            DIAM="-D $prev"
-            echo "NOTE: subsetting changed the estimated diameter ${prev} -> ${new}um, preserving ${prev}um"
-        fi
-    fi
+    if [ "~{selected}" = true ]; then DIAM=$(selection_diameter_flag cache/metadata.csv "~{params}"); fi
 
-    $PY src/recon.py -i cache -o output -b 2 $DIAM ~{params}
+    run_recon src cache output $DIAM ~{params}
 
     echo "----- Uploading results -----"
     gcloud storage cp -r output/* "~{work_dir}/"
@@ -457,8 +425,9 @@ workflow reconstruction {
         Int lanes = 12345678
         String params = ""
         String docker = "us-central1-docker.pkg.dev/velina-208320/terra/pipeline-image:latest"
-        # Workspace bucket holding fastqs/ and recon/; the BICAN config sets its own
-        String bucket = "fc-secure-d99fbd65-eb27-4989-95b4-4cf559aa7d36"
+        # Workspace bucket holding fastqs/ and recon/. Required, so a config that forgets it fails
+        # validation rather than reading and writing another workspace's bucket; submit.py sends it
+        String bucket
         Float downsample_prop = 1.0
         String branch = "main"
         Int? pr
