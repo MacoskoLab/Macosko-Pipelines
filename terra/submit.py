@@ -468,9 +468,11 @@ for flag_name, flag_val in [("branch", branch), ("pr", pr), ("subfolder", subfol
 wnamespace = profile["wnamespace"]
 workspace = profile["workspace"]
 # The selection belongs in the name: --selection all submits several jobs for one index at
-# once, and they would otherwise share a userComment and collide in the in-flight guard below
+# once, and they would otherwise share a userComment and collide in the in-flight guard below.
+# So does the output subfolder: runs writing to different folders (e.g. a serial and a scatter
+# test) can run side by side, while two runs aimed at the same folder are still blocked
 if workflow in ["recon", "reconstruction"]:
-    job_names = ["_".join([workflow, idx] + ([sel] if pd.notna(sel) else []) + [bcl])
+    job_names = ["_".join([workflow, idx] + ([sub] if sub else []) + ([sel] if pd.notna(sel) else []) + [bcl])
                  for idx, sel in zip(df[idx_col], df["selection"])]
 else:
     job_names = ["_".join([workflow, idx, bcl]) for idx in df[idx_col]]
