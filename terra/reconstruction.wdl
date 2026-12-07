@@ -11,6 +11,7 @@ task recon {
         Int lanes
         String params
         String docker
+        String bucket
         Float downsample_prop
         String branch
         Int? pr
@@ -48,21 +49,15 @@ task recon {
 
     rm -rf repo repo.tar.gz
 
-    PY="/root/.local/bin/micromamba run python"
+    # PY, resolve_subfolder, run_dir, replay_selection, selection_diameter_flag, run_knn, run_recon
+    source ./recon-common.sh
 
-    BUCKET="fc-secure-d99fbd65-eb27-4989-95b4-4cf559aa7d36"
+    BUCKET="~{bucket}"
     fastq_dir="gs://$BUCKET/fastqs/~{bcl}"
 
-    # Determine the output subfolder: explicit override wins, else a PR names it pr-<n>,
-    # else a non-main branch names it, else none.
-    SUBFOLDER="~{default="" subfolder}"
-    if [ -z "$SUBFOLDER" ]; then
-        if   [ -n "$PR" ];            then SUBFOLDER="pr-$PR"
-        elif [ "$BRANCH" != "main" ]; then SUBFOLDER="$BRANCH"
-        fi
-    fi
+    SUBFOLDER=$(resolve_subfolder "$BRANCH" "$PR" "~{default="" subfolder}")
 
-    base_dir="gs://$BUCKET/recon/~{bcl}/~{index}-~{lanes}" ; base_dir=${base_dir%-12345678}
+    base_dir=$(run_dir "$BUCKET" "~{bcl}" "~{index}" "~{lanes}")
     root_dir="$base_dir"   # un-namespaced: the finished base run a branch/PR reads from
     if [ -n "$SUBFOLDER" ]; then
         base_dir="$base_dir/$SUBFOLDER"
@@ -131,20 +126,9 @@ task recon {
                 echo "ERROR: no $work_dir/selection.json - run tools/puck-select.py first"; exit 1; }
             gcloud storage cp "$work_dir/selection.json" base/
 
-            # Replay the cut recorded by tools/puck-select.py. The sidecar itself is handed
-            # back to puck-select.py, so a circle, a polygon, or whatever shape comes next
-            # all replay through the same command
-            SOURCE_PUCK=$($PY -c "
-import json
-print(json.load(open('base/selection.json'))['source_puck'])")
-
             # The puck sits beside whichever matrix was reused, which for a branch/PR run is
             # the un-namespaced base run rather than this run's own subfolder
-            gcloud storage cp "${SRC:-$base_dir}/$SOURCE_PUCK/Puck.csv" base/Puck.csv
-            $PY puck-select.py base/Puck.csv -o base/Puck-selected.csv --non_interactive \
-                --from_json base/selection.json
-            $PY subset-matrix.py -i base -o cache -p base/Puck-selected.csv -b 2
-            cp base/Puck-selected.csv base/selection.json cache/
+            replay_selection . "${SRC:-$base_dir}" base cache
             gcloud storage cp cache/* "$work_dir/"
         else
             mv base/* cache/  # work_dir == base_dir, so this is already uploaded
@@ -161,27 +145,19 @@ print(json.load(open('base/selection.json'))['source_puck'])")
         gcloud storage cp "$work_dir/knn2.npz" cache
     else
         echo "----- Running knn.py -----"
-        $PY knn.py -i cache -o cache -b 2 -k 2
+        run_knn . cache
         gcloud storage cp cache/knn2.npz "$work_dir/"
     fi
     ls -1 cache
 
     ##### Stage 3: the embedding #####
 
-    # estimate_diameter() bins on total bead count, so a large cut silently rescales the puck.
-    # subset-matrix.py records the pre-cut bin; carry it over unless params already sets one.
+    # A selection keeps the full puck's diameter estimate unless params sets one
     DIAM=""
-    if [ -n "$SELECTION" ] && ! grep -q -- '-D' <<< "~{params}"; then
-        prev=$(grep -m1 '^subset_diameter_prev,' cache/metadata.csv | cut -d',' -f2 || true)
-        new=$( grep -m1 '^subset_diameter_new,'  cache/metadata.csv | cut -d',' -f2 || true)
-        if [ -n "$prev" ] && [ "$prev" != "None" ] && [ "$prev" != "$new" ]; then
-            DIAM="-D $prev"
-            echo "NOTE: subsetting changed the estimated diameter ${prev} -> ${new}um, preserving ${prev}um"
-        fi
-    fi
+    if [ -n "$SELECTION" ]; then DIAM=$(selection_diameter_flag cache/metadata.csv "~{params}"); fi
 
     echo "----- Running recon.py -----"
-    $PY recon.py -i cache -o output -b 2 $DIAM ~{params}
+    run_recon . cache output $DIAM ~{params}
 
     echo "----- Uploading results -----"
     gcloud storage cp -r output/* "$work_dir/"
@@ -209,6 +185,9 @@ workflow reconstruction {
         Int lanes = 12345678
         String params = ""
         String docker = "us-central1-docker.pkg.dev/velina-208320/terra/pipeline-image:latest"
+        # Workspace bucket holding fastqs/ and recon/. Required, so a config that forgets it fails
+        # validation rather than reading and writing another workspace's bucket; submit.py sends it
+        String bucket
         Float downsample_prop = 1.0
         String branch = "main"
         Int? pr
@@ -226,6 +205,7 @@ workflow reconstruction {
             lanes = lanes,
             params = params,
             docker = docker,
+            bucket = bucket,
             downsample_prop = downsample_prop,
             branch = branch,
             pr = pr,
